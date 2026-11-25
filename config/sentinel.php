@@ -24,6 +24,30 @@ return [
     // Kejadian berbasis status (401/403/429/5xx di luar login) ikut dikirim sebagai kejadian; penghitung trafik selalu dikirim
     'status_events' => true,
 
+    // Perisai (Shield): menolak serangan sebelum masuk controller.
+    // block = tolak · observe = hanya catat "akan diblokir" (kill switch bila ada salah blokir) · off = perisai mati.
+    // Mode efektif = paling longgar antara nilai ini dan setelan di Qaify (SOC → aplikasi → Perisai).
+    'mode' => env('QAIFY_SENTINEL_MODE', 'block'),
+
+    // IP / CIDR yang tidak pernah diblokir (kantor, VPN admin), pisahkan dengan koma: "203.0.113.0/24,198.51.100.7"
+    'allow' => env('QAIFY_SENTINEL_ALLOW', ''),
+
+    'shield' => [
+        // true = payload XSS / sqli.boolean / SSTI ikut ditolak (lebih rawan false positive); bisa juga dari Qaify
+        'strict' => (bool) env('QAIFY_SENTINEL_STRICT', false),
+        // throttle login lokal (tanpa menunggu Qaify): gagal login per IP / per akun dalam jendela → 429
+        'login_window_minutes'  => 10,
+        'login_max_per_ip'      => 20,
+        'login_max_per_subject' => 10,
+        // kotak hukuman lokal: request yang ditolak berulang dari satu IP dalam jendela → blok IP sementara
+        'penalty_window_minutes' => 10,
+        'penalty_write_after'    => 5,
+        'penalty_full_after'     => 20,
+        'penalty_minutes'        => 30,
+        // proxy / load balancer selain Cloudflare (CIDR): tidak pernah diblokir per-IP
+        'proxy_ranges' => [],
+    ],
+
     // Buffer berkas per menit (tanpa Redis / queue); flush tiap menit lewat scheduler
     'buffer_path'      => storage_path('framework/sentinel'),
     'max_file_bytes'   => 1024 * 1024,

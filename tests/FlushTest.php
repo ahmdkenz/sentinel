@@ -41,7 +41,7 @@ final class FlushTest extends TestCase
             $this->assertCount(2, $r['events']);
             $this->assertSame('medium', $r['events'][0]['severity']);
             $this->assertSame(2, $r['events'][0]['count']);
-            $this->assertSame('0.1.2', $r['sensor']['version']);
+            $this->assertSame(\Qaify\Sentinel\Sentinel::VERSION, $r['sensor']['version']);
 
             return true;
         });
@@ -100,7 +100,7 @@ final class FlushTest extends TestCase
             $this->assertMatchesRegularExpression('/^hb-[a-f0-9]{40}$/', $r['batch_id']);
             $this->assertSame([], $r['traffic']);
             $this->assertSame([], $r['events']);
-            $this->assertSame('0.1.2', $r['sensor']['version']);
+            $this->assertSame(\Qaify\Sentinel\Sentinel::VERSION, $r['sensor']['version']);
 
             return true;
         });

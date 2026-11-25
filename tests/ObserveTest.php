@@ -41,11 +41,14 @@ final class ObserveTest extends TestCase
 
     public function test_payload_tanpa_query_terkirim(): void
     {
+        // mode pantau: payload lolos ke aplikasi (severity high karena dijawab 2xx) dan ditandai flagged
+        config(['sentinel.mode' => 'observe']);
         $this->get('/api/items?id=1%20UNION%20SELECT%20password%20FROM%20users')->assertOk();
 
         $line = $this->bufferLines()[0];
         $this->assertSame('payload', $line['e']['kind']);
         $this->assertSame('high', $line['e']['severity']);
+        $this->assertSame('flagged', $line['e']['action']);
         $this->assertSame('/api/items', $line['e']['path']);
         $this->assertStringNotContainsString('password', json_encode($line));
     }

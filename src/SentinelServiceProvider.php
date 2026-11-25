@@ -20,6 +20,11 @@ final class SentinelServiceProvider extends ServiceProvider
             (string) config('sentinel.buffer_path', storage_path('framework/sentinel')),
             (int) config('sentinel.max_file_bytes', 1048576),
         ));
+        $this->app->singleton(Shield\Store::class, fn () => new Shield\Store(
+            rtrim((string) config('sentinel.buffer_path', storage_path('framework/sentinel')), '/\\') . DIRECTORY_SEPARATOR . 'shield',
+        ));
+        $this->app->singleton(Shield\Network::class, fn () => Shield\Network::fromConfig());
+        $this->app->singleton(Shield\Shield::class);
         $this->app->singleton(Classifier::class);
         $this->app->singleton(AdminTracker::class);
         // satu instance: terminate() memakai objek yang sama dengan handle()

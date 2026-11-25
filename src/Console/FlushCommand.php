@@ -6,6 +6,7 @@ use Illuminate\Console\Command;
 use Qaify\Sentinel\Buffer;
 use Qaify\Sentinel\Client;
 use Qaify\Sentinel\Sentinel;
+use Qaify\Sentinel\Shield\Store;
 use Throwable;
 
 /**
@@ -13,6 +14,8 @@ use Throwable;
  * penghitung trafik + kejadian identik digabung (count). batch_id deterministik → kirim ulang aman (idempoten di Qaify).
  * 2xx / 422 → berkas dihapus; 401 → berhenti (token salah / dirotasi); galat lain → dicoba lagi menit berikutnya.
  * Tidak ada yang dikirim selama 5 menit → heartbeat (batch kosong) agar Qaify tahu sensor masih hidup.
+ * Balasan batch / heartbeat membawa keputusan Perisai (blok IP, mode) bila berubah → ditulis ke disk (Shield\Store).
+ * Saat sepi, blok baru dari Qaify baru sampai pada heartbeat berikutnya (≤ 5 menit); saat ramai ≤ 1 menit.
  */
 final class FlushCommand extends Command
 {
@@ -25,7 +28,7 @@ final class FlushCommand extends Command
     /** Batas sepi sebelum heartbeat dikirim; jauh di bawah silent_minutes Qaify (30 menit). */
     private const HEARTBEAT_SECONDS = 300;
 
-    public function handle(Buffer $buffer, Client $client): int
+    public function handle(Buffer $buffer, Client $client, Store $store): int
     {
         if (! Sentinel::configured()) {
             $this->line('Sentinel belum dikonfigurasi (QAIFY_SENTINEL_URL / QAIFY_SENTINEL_TOKEN).');
@@ -34,6 +37,7 @@ final class FlushCommand extends Command
         }
 
         $buffer->purgeOlderThan((int) config('sentinel.max_age_hours', 24));
+        $store->purgePenalties();
         $sent = 0;
 
         foreach (array_slice($buffer->closedFiles(), 0, (int) config('sentinel.max_files_per_flush', 20)) as $file) {
@@ -68,6 +72,7 @@ final class FlushCommand extends Command
 
                     return self::SUCCESS;
                 }
+                Client::applyShield($response);
                 // 2xx diterima; 4xx lain (mis. 422) tidak akan berhasil walau dikirim ulang
             }
             @unlink($file);
@@ -105,6 +110,7 @@ final class FlushCommand extends Command
             return;
         }
         if ($response->successful()) {
+            Client::applyShield($response);
             $this->markAlive($buffer);
             $this->line('Heartbeat terkirim.');
         } else {

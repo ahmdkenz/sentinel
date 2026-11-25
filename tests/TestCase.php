@@ -26,12 +26,17 @@ abstract class TestCase extends Orchestra
 
     protected function tearDown(): void
     {
-        foreach (glob($this->bufferDir . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
-            @unlink($file);
-        }
-        @unlink($this->bufferDir . DIRECTORY_SEPARATOR . '.heartbeat');
-        @rmdir($this->bufferDir);
+        self::removeDir($this->bufferDir);
         parent::tearDown();
+    }
+
+    private static function removeDir(string $dir): void
+    {
+        foreach (array_diff(@scandir($dir) ?: [], ['.', '..']) as $name) {
+            $path = $dir . DIRECTORY_SEPARATOR . $name;
+            is_dir($path) ? self::removeDir($path) : @unlink($path);
+        }
+        @rmdir($dir);
     }
 
     /** @return list<array> baris buffer semua berkas */

@@ -6,6 +6,8 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Str;
 use Qaify\Sentinel\Client;
 use Qaify\Sentinel\Sentinel;
+use Qaify\Sentinel\Shield\Shield;
+use Qaify\Sentinel\Shield\Store;
 use Throwable;
 
 /** sentinel:test — kirim satu kejadian uji ke Qaify; terlihat di SOC → Domain & Sensor ("terakhir terlihat"). */
@@ -35,7 +37,17 @@ final class TestCommand extends Command
         }
 
         if ($response->successful()) {
+            Client::applyShield($response);
             $this->info('Terhubung. Sensor Sentinel ' . Sentinel::VERSION . ' terlihat di Qaify SOC.');
+            $mode = app(Shield::class)->mode();
+            $this->line('Perisai: ' . match ($mode) {
+                'block'   => 'aktif (memblokir serangan).',
+                'observe' => 'mode pantau saja (serangan dicatat, tidak diblokir).',
+                default   => 'mati (QAIFY_SENTINEL_MODE=off).',
+            });
+            if (app(Store::class)->proxySeen()) {
+                $this->warn('Request terlihat datang dari IP Cloudflare/proxy: atur TrustProxies agar IP asli pengunjung terbaca. Sampai itu, blok per IP tidak berlaku.');
+            }
 
             return self::SUCCESS;
         }

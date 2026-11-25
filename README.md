@@ -1,6 +1,6 @@
 # qaify/sentinel
 
-A security activity sensor for Laravel apps. It sends activity to the **SOC Qaify** (the attack globe, Sentinel incidents, and Telegram/email notifications).
+A security sensor **and shield** for Laravel apps. It blocks common attacks before they reach your controllers, and sends activity to the **SOC Qaify** (the attack globe, Sentinel incidents, IP blocks, and Telegram/email notifications).
 
 It records, without slowing requests down (all work happens in `terminate()` after the response is sent):
 
@@ -12,8 +12,37 @@ It records, without slowing requests down (all work happens in `terminate()` aft
 | `scanner` | user-agent sqlmap, nikto, nuclei, … | medium |
 | `admin_new_ip` | an admin performs a POST/PUT/PATCH/DELETE from an IP not seen in 30 days | medium |
 | `server_error`, `unauthorized`, `forbidden`, `rate_limited` | 5xx / 401 / 403 / 429 outside login | low |
+| `blocked` | a request from an IP the Shield is blocking (0.2.0+) | low |
+
+Since 0.2.0 each event also carries `action`: `blocked` (rejected by the Shield) or `flagged` (would have been blocked; observe mode).
 
 Qaify then decides on incidents: brute force, credential stuffing, a payload that got through, a 5xx spike, a 401/403/429 spike, and so on.
+
+## Shield (0.2.0+)
+
+Since 0.2.0 the sensor also **blocks** attacks in `handle()`, before the request reaches your controllers. Anything that goes wrong inside the shield lets the request through (fail-open).
+
+| Rule | Response |
+| --- | --- |
+| SQLi (UNION, stacked, time-based), shell commands, Log4Shell, system file reads, path traversal, PHP wrappers | 403 |
+| XSS, boolean SQLi, SSTI (more prone to false positives) | 403 only in **strict** mode |
+| `/.env`, `/.git`, `.aws/credentials`, web shells, `vendor/phpunit` | 404 (looks like a missing file) |
+| Scanner user agents (sqlmap, nikto, nuclei, …) | 403 |
+| 20 failed logins per IP or 10 per account in 10 minutes | 429 with `Retry-After` |
+| An IP that gets blocked again and again (5× in 10 min) | local penalty: login & writes blocked for 30 min, everything after 20× |
+| An IP blocked by Qaify | `write` level: login & POST/PUT/PATCH/DELETE blocked, reads still allowed; `full` level: everything blocked |
+
+Qaify sends its IP blocks and policy back in the response to each batch or heartbeat. A block reaches the app within 1 minute, or within 5 minutes when the app is quiet. Blocks use the same `ip_hash`, so raw IPs still never leave the server. The 403 body contains a 12-character `ref`. A legitimate user who got blocked can pass it to an admin, who finds and lifts the block in **SOC → app → Shield**.
+
+The shield never blocks these **by IP**: addresses in `QAIFY_SENTINEL_ALLOW`, private/loopback IPs, and Cloudflare ranges. If `TrustProxies` is misconfigured, every visitor looks like a Cloudflare IP, and blocking that IP would lock everyone out. Malicious payloads from those IPs are still rejected per request. The sensor reports when it sees proxy IPs, and Qaify shows a TrustProxies warning.
+
+```dotenv
+QAIFY_SENTINEL_MODE=block          # block | observe (log "would block" only) | off
+QAIFY_SENTINEL_ALLOW=203.0.113.0/24,198.51.100.7
+QAIFY_SENTINEL_STRICT=false
+```
+
+The effective mode is the more lenient of `.env` and the policy set in Qaify. Use `QAIFY_SENTINEL_MODE=observe` as a kill switch if real users get blocked. Shield state lives in `{buffer_path}/shield/`: 256 small block shards, so each request reads one tiny file and needs no database or cache.
 
 ## Privacy
 

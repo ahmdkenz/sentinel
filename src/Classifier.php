@@ -72,20 +72,14 @@ final class Classifier
             return new Detection('auth_failed', $status === 429 ? 'login.locked' : 'login', $status === 429 ? 'medium' : 'low', $agent);
         }
 
-        $haystack = self::decode(ltrim($path, '/') . ($query !== '' ? '?' . $query : ''));
-        foreach (self::PAYLOADS as $rule => [$regex, $severity]) {
-            if (preg_match($regex, $haystack) === 1) {
-                // dijawab sukses: payload mungkin sampai ke logika aplikasi
-                return new Detection('payload', $rule, $status < 400 ? 'high' : $severity, $agent);
-            }
+        if (($rule = self::payloadRule($path, $query)) !== null) {
+            // dijawab sukses: payload mungkin sampai ke logika aplikasi
+            return new Detection('payload', $rule, $status < 400 ? 'high' : self::PAYLOADS[$rule][1], $agent);
         }
 
-        $cleanPath = ltrim(self::decode($path), '/');
-        foreach (self::PROBE_PATHS as $rule => $regex) {
-            if (preg_match($regex, $cleanPath) === 1) {
-                // berkas sensitif benar-benar tersaji = terekspos
-                return new Detection('probe_path', $rule, $status >= 200 && $status < 300 ? 'high' : 'low', $agent);
-            }
+        if (($rule = self::probeRule($path)) !== null) {
+            // berkas sensitif benar-benar tersaji = terekspos
+            return new Detection('probe_path', $rule, $status >= 200 && $status < 300 ? 'high' : 'low', $agent);
         }
 
         if ($agent !== null) {
@@ -103,6 +97,32 @@ final class Classifier
             $status === 429 => new Detection('rate_limited', 'http.429', 'low', null),
             default => null,
         };
+    }
+
+    /** Aturan payload pertama yang cocok pada path+query (sudah di-decode), atau null. */
+    public static function payloadRule(string $path, string $query): ?string
+    {
+        $haystack = self::decode(ltrim($path, '/') . ($query !== '' ? '?' . $query : ''));
+        foreach (self::PAYLOADS as $rule => [$regex]) {
+            if (preg_match($regex, $haystack) === 1) {
+                return $rule;
+            }
+        }
+
+        return null;
+    }
+
+    /** Aturan probe berkas sensitif pertama yang cocok pada path, atau null. */
+    public static function probeRule(string $path): ?string
+    {
+        $cleanPath = ltrim(self::decode($path), '/');
+        foreach (self::PROBE_PATHS as $rule => $regex) {
+            if (preg_match($regex, $cleanPath) === 1) {
+                return $rule;
+            }
+        }
+
+        return null;
     }
 
     public static function agent(?string $userAgent): ?string
