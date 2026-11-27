@@ -88,7 +88,9 @@ To publish the config: `php artisan vendor:publish --tag=sentinel-config`.
 4. On 2xx the file is deleted. On a network error or 5xx it is retried the next minute. On 401 it stops; check the token.
 5. When the app is quiet (no requests, so no minute files) and nothing was sent for 5 minutes, `sentinel:flush` sends an empty heartbeat batch. Without it, Qaify would report "Sensor Sentinel stopped sending data" every night. The last successful send is stored as the mtime of `{buffer_path}/.heartbeat`. Heartbeats need version 0.1.2 or later: the `v0.1.1` tag points at the 0.1.0 code, so it has no heartbeat.
 
-Qaify's own scans (user-agent `QaifyScanner` / `QaifyMonitor`) are tagged `agent=qaify`. They are not counted as attacks.
+Qaify's own scans (user-agent `QaifyScanner` / `QaifyMonitor`) are tagged `agent=qaify`. A user-agent is easy to copy, so Qaify also checks where the request came from.
+
+From 0.2.0, every ZAP/nuclei request in a Qaify scan carries an `X-Qaify-Scan` header holding a per-scan token. The sensor sends only its sha256 (`scan_tag`), never the token itself. Qaify accepts the request as its own scan when the tag matches a scan of the same app that was running at that time. This works behind proxies and CDNs (for example a FE on Vercel forwarding `/api` to this BE), where the source IP is not the GitHub runner. Older sensors fall back to the network check and may label scans that went through a proxy as "menyamar sebagai Qaify".
 
 Contract: `contracts/sentinel-batch.schema.json` in the Qaify repo.
 

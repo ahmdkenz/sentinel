@@ -53,6 +53,21 @@ final class ObserveTest extends TestCase
         $this->assertStringNotContainsString('password', json_encode($line));
     }
 
+    public function test_token_scan_qaify_dikirim_sebagai_hash_dan_nilai_rusak_diabaikan(): void
+    {
+        config(['sentinel.mode' => 'observe']);
+        $token = str_repeat('a', 64);
+        $this->withHeaders(['User-Agent' => 'QaifyScanner/1.0', 'X-Qaify-Scan' => $token])
+            ->get('/api/items?id=1%20UNION%20SELECT%20password%20FROM%20users')->assertOk();
+        $this->withHeaders(['User-Agent' => 'QaifyScanner/1.0', 'X-Qaify-Scan' => 'bukan-token'])
+            ->get('/api/items?id=1%20UNION%20SELECT%20password%20FROM%20users')->assertOk();
+
+        [$tagged, $forged] = $this->bufferLines();
+        $this->assertSame(hash('sha256', $token), $tagged['e']['scan_tag']);
+        $this->assertStringNotContainsString($token, json_encode($tagged));
+        $this->assertArrayNotHasKey('scan_tag', $forged['e']);
+    }
+
     public function test_error_aplikasi_dicatat_dan_sensor_tidak_mengganggu(): void
     {
         $this->get('/boom')->assertStatus(500);

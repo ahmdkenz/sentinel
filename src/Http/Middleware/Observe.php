@@ -130,7 +130,20 @@ final class Observe
             'subject_hash' => $subject,
             'agent'        => $detection->agent,
             'action'       => $verdict === null ? null : ($verdict->enforced ? 'blocked' : 'flagged'),
+            'scan_tag'     => self::scanTag($request),
         ], fn ($v) => $v !== null) : null);
+    }
+
+    /**
+     * Header X-Qaify-Scan (token per scan dari Qaify) → sha256-nya. Token mentah tidak pernah dikirim; Qaify
+     * mencocokkan hash ini dengan scan yang sedang berjalan, jadi scan Qaify tetap dikenali di belakang proxy/CDN.
+     * User-agent saja bisa ditiru siapa pun. Nilai yang bentuknya bukan token diabaikan.
+     */
+    private static function scanTag(Request $request): ?string
+    {
+        $token = $request->headers->get('X-Qaify-Scan');
+
+        return is_string($token) && preg_match('/^[a-f0-9]{64}$/', $token) === 1 ? hash('sha256', $token) : null;
     }
 
     private function active(Request $request): bool
