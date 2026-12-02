@@ -9,10 +9,20 @@ return [
     // Middleware global didaftarkan otomatis; false = daftarkan sendiri Qaify\Sentinel\Http\Middleware\Observe
     'register_middleware' => true,
 
-    // Endpoint login (pola Request::is): 401/403/429 di sini = login gagal
-    'login_paths' => ['api/*/auth/login', 'api/auth/login', 'login'],
+    // Endpoint login (pola Request::is). Login gagal = 401/403/429, 422 dengan error pada login_fields (Fortify/Breeze
+    // JSON), atau redirect dengan error sesi pada login_fields (form web)
+    'login_paths' => ['api/*/auth/login', 'api/auth/login', 'api/login', 'api/*/login', 'auth/login', 'login', '*/login', 'oauth/token'],
     // Field username yang di-HMAC (subject_hash) untuk mendeteksi credential stuffing; nilainya tidak dikirim
     'login_fields' => ['username', 'email'],
+
+    // Body POST/PUT/PATCH/DELETE (JSON, form, field teks multipart) ikut diperiksa aturan payload. Isinya tidak pernah
+    // dikirim ke Qaify (hanya id aturan). Batas byte yang diperiksa per request; field rahasia (pola Str::is) dilewati.
+    'inspect_body'     => (bool) env('QAIFY_SENTINEL_INSPECT_BODY', true),
+    'body_max_bytes'   => 32768,
+    'body_skip_fields' => ['*password*', '*passwd*', '*secret*', '*token*', 'otp', 'pin', 'cvv', '*api_key*', '*apikey*', 'card_number'],
+
+    // Pemindai dengan user-agent samaran: 404 sebanyak ini dari satu IP dalam 1 menit = kejadian scanner (0 = mati)
+    'scanner_404_per_minute' => 30,
 
     // Admin beraksi dari IP baru: null = $user->hasRole('ADMIN') bila tersedia. Bisa diganti callable / "Class@method".
     'admin_check' => null,

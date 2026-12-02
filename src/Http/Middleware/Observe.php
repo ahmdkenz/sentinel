@@ -4,11 +4,14 @@ namespace Qaify\Sentinel\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Route;
+use Illuminate\Support\Facades\Cache;
 use Qaify\Sentinel\AdminTracker;
 use Qaify\Sentinel\Buffer;
 use Qaify\Sentinel\Classifier;
 use Qaify\Sentinel\Detection;
 use Qaify\Sentinel\Privacy;
+use Qaify\Sentinel\RequestParts;
 use Qaify\Sentinel\Sentinel;
 use Qaify\Sentinel\Shield\Shield;
 use Qaify\Sentinel\Shield\Verdict;
@@ -25,6 +28,7 @@ use Throwable;
 final class Observe
 {
     public const VERDICT = 'qaify_shield_verdict';
+    public const PARTS = 'qaify_sentinel_parts';
 
     public function __construct(
         private readonly Classifier $classifier,
@@ -67,12 +71,16 @@ final class Observe
         }
         $privacy = $this->privacy();
         $isLogin = $this->isLogin($request);
+        // body dibaca sebelum controller (controller bisa mengubah input); aturan dihitung sekali untuk perisai & catatan
+        $parts = RequestParts::fromRequest($request);
+        $request->attributes->set(self::PARTS, $parts);
 
         return $this->shield->inspect(
             $request,
-            $privacy->hash($request->ip()),
+            $privacy->hash(Privacy::ipKey($request->ip())),
             $isLogin,
             $isLogin && strtoupper($request->getMethod()) === 'POST' ? $this->subject($request, $privacy) : null,
+            $parts,
         );
     }
 
@@ -87,6 +95,7 @@ final class Observe
         $isLogin = $this->isLogin($request);
         $verdict = $request->attributes->get(self::VERDICT);
         $verdict = $verdict instanceof Verdict ? $verdict : null;
+        $parts = $request->attributes->get(self::PARTS);
         $detection = $method === 'OPTIONS' ? null : $this->classifier->classify(
             $method,
             '/' . ltrim($request->path(), '/'),
@@ -95,12 +104,21 @@ final class Observe
             $request->userAgent(),
             $isLogin,
             (bool) config('sentinel.status_events', true),
+            $parts instanceof RequestParts ? $parts : RequestParts::fromRequest($request),
+            $isLogin && $method === 'POST' ? self::loginFailed($request, $response, $status) : false,
         );
+        if ($detection?->kind === 'probe_path') {
+            $detection = self::refineProbe($request, $response, $detection);
+        }
 
-        // HMAC dengan APP_KEY (stabil walau token sensor dirotasi, tidak pernah keluar dari server aplikasi)
+        // HMAC dengan APP_KEY (stabil walau token sensor dirotasi, tidak pernah keluar dari server aplikasi);
+        // IPv6 per /64: satu pelanggan = satu /64, berganti alamat di dalamnya tidak lolos dari aturan per IP
         $privacy = $this->privacy();
         $ip = $request->ip();
-        $ipHash = $privacy->hash($ip);
+        $ipHash = $privacy->hash(Privacy::ipKey($ip));
+        if ($detection === null && $status === 404 && $ipHash !== null) {
+            $detection = $this->notFoundBurst($ipHash, $request->userAgent());
+        }
         $loginSubject = $isLogin && $method === 'POST' ? $this->subject($request, $privacy) : null;
         $subject = null;
 
@@ -132,6 +150,76 @@ final class Observe
             'action'       => $verdict === null ? null : ($verdict->enforced ? 'blocked' : 'flagged'),
             'scan_tag'     => self::scanTag($request),
         ], fn ($v) => $v !== null) : null);
+    }
+
+    /**
+     * Login ditolak aplikasi? 401/403/429 (API biasa), 422 dengan error pada field login (Laravel Fortify / Breeze
+     * versi JSON), atau redirect dengan error sesi pada field login (form web). 422 karena field kosong pada field
+     * lain (mis. password wajib diisi saja) tidak dihitung.
+     */
+    private static function loginFailed(Request $request, Response $response, int $status): bool
+    {
+        if (in_array($status, [401, 403, 429], true)) {
+            return true;
+        }
+        $fields = (array) config('sentinel.login_fields', ['username', 'email']);
+        if ($status === 422) {
+            $errors = json_decode((string) $response->getContent(), true)['errors'] ?? null;
+
+            return is_array($errors) && array_intersect($fields, array_keys($errors)) !== [];
+        }
+        if ($response->isRedirection() && $request->hasSession()) {
+            $errors = $request->session()->get('errors');
+            if (is_object($errors) && method_exists($errors, 'getBag')) {
+                foreach ($fields as $field) {
+                    if ($errors->getBag('default')->has($field)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Probe yang ternyata rute sah aplikasi (Telescope, "pma/izin", unduhan laporan .zip) bukan serangan; berkas
+     * rahasia (.env, .git, kredensial) tetap probe. Dijawab 2xx berupa halaman HTML (SPA catch-all / halaman umum)
+     * = berkasnya tidak tersaji → severity low, bukan "TERSAJI".
+     */
+    private static function refineProbe(Request $request, Response $response, Detection $detection): ?Detection
+    {
+        $route = $request->route();
+        if ($route instanceof Route && ! $route->isFallback && ! in_array($detection->rule, Classifier::ALWAYS_PROBE, true)
+            && Classifier::probeRule($route->uri()) !== null) {
+            return null;
+        }
+        $type = strtolower((string) $response->headers->get('Content-Type', ''));
+        if ($detection->severity === 'high' && str_contains($type, 'text/html')) {
+            return new Detection($detection->kind, $detection->rule, 'low', $detection->agent);
+        }
+
+        return $detection;
+    }
+
+    /**
+     * Pemindai yang menyamarkan user-agent tetap meninggalkan jejak: banyak 404 dari satu IP dalam waktu singkat.
+     * Sekali per menit per IP setelah ambang tercapai → kejadian scanner "behavior.404_burst".
+     */
+    private function notFoundBurst(string $ipHash, ?string $userAgent): ?Detection
+    {
+        $limit = (int) config('sentinel.scanner_404_per_minute', 30);
+        if ($limit <= 0) {
+            return null;
+        }
+        $key = 'qaify-sentinel:404:' . $ipHash;
+        Cache::add($key, 0, 60);
+        $n = (int) Cache::increment($key);
+        if ($n < $limit || ! Cache::add($key . ':sent', 1, 60)) {
+            return null;
+        }
+
+        return new Detection('scanner', 'behavior.404_burst', 'medium', Classifier::agent($userAgent));
     }
 
     /**

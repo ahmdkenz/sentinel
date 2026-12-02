@@ -17,6 +17,20 @@ final class Privacy
         return $value === null || $value === '' ? null : hash_hmac('sha256', strtolower(trim($value)), $this->key);
     }
 
+    /**
+     * Kunci IP sebelum di-hash untuk aturan per IP: IPv4 apa adanya, IPv6 diringkas ke /64. Satu pelanggan / VPS
+     * mendapat satu /64 utuh; tanpa ini penyerang cukup berganti alamat di dalamnya untuk lolos dari throttle & blok.
+     */
+    public static function ipKey(?string $ip): ?string
+    {
+        if ($ip === null || $ip === '' || ! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            return $ip;
+        }
+        $packed = @inet_pton($ip);
+
+        return $packed === false ? $ip : inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8)) . '/64';
+    }
+
     public static function prefix(?string $ip): ?string
     {
         if (! $ip || ! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {

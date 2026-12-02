@@ -20,13 +20,14 @@ final class Buffer
                 return;
             }
             $file = $this->fileFor($time ?? time());
-            // batas ukuran per menit: kejadian dibuang lebih dulu, penghitung tetap jalan sampai 2× batas
+            // batas ukuran per menit (banjir request): kejadian low dibuang lebih dulu; kejadian medium/high & penghitung
+            // tetap ditulis sampai 2× batas, supaya serangan yang datang belakangan tidak tenggelam oleh kebisingan
             $size = is_file($file) ? (int) @filesize($file) : 0;
-            if ($size > 2 * $this->maxFileBytes || ($event !== null && $size > $this->maxFileBytes)) {
+            if ($size > 2 * $this->maxFileBytes) {
+                return;
+            }
+            if ($event !== null && $size > $this->maxFileBytes && ! in_array($event['severity'] ?? 'low', ['medium', 'high', 'critical'], true)) {
                 $event = null;
-                if ($size > 2 * $this->maxFileBytes) {
-                    return;
-                }
             }
             $line = json_encode($event === null ? ['s' => $status] : ['s' => $status, 'e' => $event], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             @file_put_contents($file, $line . "\n", FILE_APPEND | LOCK_EX);
@@ -60,12 +61,29 @@ final class Buffer
         return array_values(array_filter($files, fn (string $f) => basename($f) < $current));
     }
 
+    /**
+     * Batch yang ditolak Qaify karena isinya (422) tidak dibuang diam-diam: dipindah ke failed/ untuk diperiksa,
+     * lalu ikut terhapus oleh purgeOlderThan.
+     */
+    public function quarantine(string $file): void
+    {
+        $dir = $this->dir . DIRECTORY_SEPARATOR . 'failed';
+        if ((is_dir($dir) || @mkdir($dir, 0775, true)) && @rename($file, $dir . DIRECTORY_SEPARATOR . basename($file))) {
+            return;
+        }
+        @unlink($file);
+    }
+
     /** Hapus berkas lebih tua dari $hours (Qaify tidak terjangkau lama). @return int berkas dihapus */
     public function purgeOlderThan(int $hours, ?int $now = null): int
     {
         $limit = gmdate('YmdHi', ($now ?? time()) - $hours * 3600);
         $deleted = 0;
-        foreach (glob($this->dir . DIRECTORY_SEPARATOR . '*.jsonl') ?: [] as $file) {
+        $files = [
+            ...(glob($this->dir . DIRECTORY_SEPARATOR . '*.jsonl') ?: []),
+            ...(glob($this->dir . DIRECTORY_SEPARATOR . 'failed' . DIRECTORY_SEPARATOR . '*.jsonl') ?: []),
+        ];
+        foreach ($files as $file) {
             if (basename($file, '.jsonl') < $limit && @unlink($file)) {
                 $deleted++;
             }

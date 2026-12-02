@@ -12,7 +12,7 @@ use Throwable;
 /**
  * sentinel:flush — tiap menit lewat scheduler. Satu berkas menit = satu batch (dipecah bila > 500 kejadian):
  * penghitung trafik + kejadian identik digabung (count). batch_id deterministik → kirim ulang aman (idempoten di Qaify).
- * 2xx / 422 → berkas dihapus; 401 → berhenti (token salah / dirotasi); galat lain → dicoba lagi menit berikutnya.
+ * 2xx → berkas dihapus; 422 → dipindah ke failed/ (dihapus setelah max_age_hours); 401 → berhenti (token salah / dirotasi); galat lain → dicoba lagi menit berikutnya.
  * Tidak ada yang dikirim selama 5 menit → heartbeat (batch kosong) agar Qaify tahu sensor masih hidup.
  * Balasan batch / heartbeat membawa keputusan Perisai (blok IP, mode) bila berubah → ditulis ke disk (Shield\Store).
  * Saat sepi, blok baru dari Qaify baru sampai pada heartbeat berikutnya (≤ 5 menit); saat ramai ≤ 1 menit.
@@ -49,6 +49,7 @@ final class FlushCommand extends Command
             }
             [$traffic, $events] = self::aggregate($file, $minute);
             $chunks = $events === [] ? [[]] : array_chunk($events, self::MAX_EVENTS);
+            $rejected = false;
 
             foreach ($chunks as $i => $chunk) {
                 try {
@@ -74,8 +75,12 @@ final class FlushCommand extends Command
                 }
                 Client::applyShield($response);
                 // 2xx diterima; 4xx lain (mis. 422) tidak akan berhasil walau dikirim ulang
+                if ($response->clientError()) {
+                    $rejected = true;
+                    $this->warn("Qaify menolak isi batch (HTTP {$response->status()}); disimpan di failed/ untuk diperiksa.");
+                }
             }
-            @unlink($file);
+            $rejected ? $buffer->quarantine($file) : @unlink($file);
             $sent++;
         }
 

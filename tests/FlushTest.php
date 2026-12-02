@@ -76,6 +76,37 @@ final class FlushTest extends TestCase
         $this->assertFileExists($file);
     }
 
+    public function test_batch_ditolak_422_dikarantina_bukan_dihapus(): void
+    {
+        $file = $this->seedMinute(2, [[403, $this->event()]]);
+        Http::fake(['*' => Http::response(['message' => 'invalid'], 422)]);
+
+        $this->artisan('sentinel:flush')->assertSuccessful();
+
+        $this->assertFileDoesNotExist($file);
+        $this->assertFileExists($this->bufferDir . DIRECTORY_SEPARATOR . 'failed' . DIRECTORY_SEPARATOR . basename($file));
+        // karantina tidak dikirim ulang, tapi ikut dibersihkan setelah max_age_hours
+        $this->artisan('sentinel:flush')->assertSuccessful();
+        Http::assertSentCount(1); // berkas karantina tidak dikirim ulang (heartbeat belum jatuh tempo)
+        $this->assertSame(1, $this->app->make(Buffer::class)->purgeOlderThan(0, time() + 120));
+    }
+
+    public function test_buffer_penuh_tetap_menerima_kejadian_berat(): void
+    {
+        config(['sentinel.max_file_bytes' => 300]);
+        $this->app->forgetInstance(Buffer::class);
+        $buffer = $this->app->make(Buffer::class);
+        $time = time() - 120;
+        for ($i = 0; $i < 10; $i++) {
+            $buffer->append(404, $this->event(['kind' => 'probe_path', 'rule' => 'path.env', 'severity' => 'low', 'path' => "/x{$i}"]), $time);
+        }
+        $buffer->append(200, $this->event(['severity' => 'high', 'status' => 200]), $time);
+
+        [, $events] = \Qaify\Sentinel\Console\FlushCommand::aggregate($buffer->fileFor($time), '2026-01-01T00:00:00Z');
+        $this->assertLessThan(10, count(array_filter($events, fn ($e) => $e['severity'] === 'low')));
+        $this->assertCount(1, array_filter($events, fn ($e) => $e['severity'] === 'high'));
+    }
+
     public function test_berkas_terlalu_lama_dibuang(): void
     {
         $old = $this->seedMinute(26 * 60, [[200, null]]);

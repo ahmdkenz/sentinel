@@ -25,7 +25,8 @@
         }
     },
     "scripts": {
-        "test": "phpunit"
+        "test": "phpunit",
+        "accuracy": "phpunit --filter AccuracyTest"
     },
     "extra": {
         "laravel": {

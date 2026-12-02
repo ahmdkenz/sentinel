@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Qaify\Sentinel\Classifier;
 use Qaify\Sentinel\Detection;
+use Qaify\Sentinel\RequestParts;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -21,14 +22,17 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final class Shield
 {
-    /** Payload hampir tidak pernah muncul di trafik sah → selalu ditolak. */
+    /**
+     * Payload hampir tidak pernah muncul di trafik sah → selalu ditolak. Aturan ini diuji terhadap korpus trafik sah
+     * (tests/Accuracy): tidak boleh ada satu pun request sah yang tertolak.
+     */
     public const ALWAYS_BLOCK = ['log4shell', 'rce.shell', 'sqli.union', 'sqli.stacked', 'sqli.time', 'lfi.sensitive', 'php.wrapper', 'path.traversal'];
 
     /** Lebih rawan false positive (konten editor, pencarian bebas) → hanya ditolak bila mode ketat (strict). */
-    public const STRICT_ONLY = ['xss.script', 'xss.event', 'xss.js_uri', 'sqli.boolean', 'ssti'];
+    public const STRICT_ONLY = ['xss.script', 'xss.event', 'xss.js_uri', 'sqli.boolean', 'ssti', 'rce.shell_weak'];
 
     /** Berkas yang tidak pernah sah diminta lewat aplikasi → 404. */
-    public const PROBES = ['path.env', 'path.git', 'path.aws', 'path.shell', 'path.phpunit'];
+    public const PROBES = ['path.env', 'path.git', 'path.aws', 'path.secret', 'path.shell', 'path.phpunit'];
 
     private const WRITE_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
 
@@ -51,7 +55,7 @@ final class Shield
         return $this->store->policy()['strict'] || (bool) config('sentinel.shield.strict', false);
     }
 
-    public function inspect(Request $request, ?string $ipHash, bool $isLogin, ?string $subjectHash): ?Verdict
+    public function inspect(Request $request, ?string $ipHash, bool $isLogin, ?string $subjectHash, ?RequestParts $parts = null): ?Verdict
     {
         $mode = $this->mode();
         $ip = $request->ip();
@@ -81,7 +85,7 @@ final class Shield
         }
 
         if ($method !== 'OPTIONS') {
-            $payload = Classifier::payloadRule($path, (string) $request->server('QUERY_STRING', ''));
+            $payload = ($parts ?? RequestParts::fromRequest($request))->payloadRule();
             if ($payload !== null && (in_array($payload, self::ALWAYS_BLOCK, true) || ($this->strict() && in_array($payload, self::STRICT_ONLY, true)))) {
                 return new Verdict('payload', $payload, 403, $enforce, $ref);
             }
@@ -117,8 +121,12 @@ final class Shield
      */
     public function after(Request $request, Response $response, ?Verdict $verdict, ?Detection $detection, ?string $ipHash, ?string $subjectHash, bool $isLogin): void
     {
-        $byIp = $ipHash !== null && $this->network->blockable($request->ip());
-        if ($this->network->isProxy($request->ip())) {
+        $ip = $request->ip();
+        $byIp = $ipHash !== null && $this->network->blockable($ip);
+        // TrustProxies belum benar: IP CDN, atau IP privat padahal request membawa X-Forwarded-For (di belakang reverse
+        // proxy). Semua pengguna lalu berbagi satu IP: blok per IP tidak berlaku dan login gagal mereka tertumpuk.
+        if ($this->network->isProxy($ip) || ($ip !== null && ! $byIp && $request->headers->has('X-Forwarded-For')
+            && ! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE))) {
             $this->store->markProxySeen();
         }
 
