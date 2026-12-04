@@ -66,7 +66,8 @@ final class Shield
         $method = strtoupper($request->getMethod());
         $path = '/' . ltrim($request->path(), '/');
         $ref = $ipHash !== null ? substr($ipHash, 0, 12) : null;
-        $byIp = $ipHash !== null && $this->network->blockable($ip);
+        // dikecualikan di Qaify (policy.allow): seperti IP Cloudflare, tidak diblokir per IP; payload jahat tetap ditolak
+        $byIp = $ipHash !== null && $this->network->blockable($ip) && ! $this->store->allowed($ipHash);
         $writes = $isLogin || in_array($method, self::WRITE_METHODS, true);
 
         if ($byIp) {
@@ -122,10 +123,12 @@ final class Shield
     public function after(Request $request, Response $response, ?Verdict $verdict, ?Detection $detection, ?string $ipHash, ?string $subjectHash, bool $isLogin): void
     {
         $ip = $request->ip();
-        $byIp = $ipHash !== null && $this->network->blockable($ip);
+        $blockable = $ipHash !== null && $this->network->blockable($ip);
+        // IP yang dikecualikan di Qaify: tanpa kotak hukuman lokal & penghitung login per IP
+        $byIp = $blockable && ! $this->store->allowed($ipHash);
         // TrustProxies belum benar: IP CDN, atau IP privat padahal request membawa X-Forwarded-For (di belakang reverse
         // proxy). Semua pengguna lalu berbagi satu IP: blok per IP tidak berlaku dan login gagal mereka tertumpuk.
-        if ($this->network->isProxy($ip) || ($ip !== null && ! $byIp && $request->headers->has('X-Forwarded-For')
+        if ($this->network->isProxy($ip) || ($ip !== null && ! $blockable && $request->headers->has('X-Forwarded-For')
             && ! filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE))) {
             $this->store->markProxySeen();
         }

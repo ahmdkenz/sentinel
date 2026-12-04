@@ -165,6 +165,29 @@ final class ShieldTest extends TestCase
         $this->fromIp()->get('/api/items?id=1%20UNION%20SELECT%201')->assertOk();
     }
 
+    public function test_pengecualian_dari_qaify_melewati_blok_hukuman_dan_throttle_ip_tapi_payload_tetap(): void
+    {
+        config(['sentinel.shield.login_max_per_ip' => 2, 'sentinel.shield.penalty_write_after' => 2]);
+        $hash = $this->hashOf(self::ATTACKER);
+        $this->store()->replace(['mode' => 'block', 'v' => 'v1', 'blocks' => [['h' => $hash, 'exp' => time() + 600, 'lvl' => 'full']], 'allow' => [$hash, 'bukan-hash']]);
+
+        $this->assertTrue($this->store()->allowed($hash));
+        $this->fromIp()->get('/api/items')->assertOk();
+        foreach (['a', 'b', 'c'] as $user) {
+            $this->fromIp()->postJson('/api/v1/auth/login', ['username' => $user, 'password' => 'x'])->assertUnauthorized();
+        }
+        $this->fromIp()->get('/.env')->assertNotFound();
+        $this->fromIp()->get('/.git/HEAD')->assertNotFound();
+        $this->fromIp()->post('/api/items')->assertOk(); // tanpa kotak hukuman lokal
+        $this->fromIp()->get('/api/items?id=1%20UNION%20SELECT%201')->assertForbidden();
+
+        // pengecualian dicabut di Qaify → blok kembali berlaku, shard allow dihapus
+        $this->store()->replace(['mode' => 'block', 'v' => 'v2', 'blocks' => [['h' => $hash, 'exp' => time() + 600, 'lvl' => 'full']]]);
+        $this->assertFalse($this->store()->allowed($hash));
+        $this->fromIp()->get('/api/items')->assertForbidden();
+        $this->assertSame([], glob($this->bufferDir . '/shield/allow/*.json'));
+    }
+
     public function test_ip_cloudflare_tidak_diblokir_per_ip_tapi_payload_tetap(): void
     {
         $hash = $this->hashOf(self::CLOUDFLARE);

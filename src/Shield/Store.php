@@ -9,6 +9,8 @@ use Throwable;
  * - policy.json: {"mode":"block|observe","strict":bool,"v":"…"} dari Qaify (balasan batch / heartbeat);
  * - blocks/{xx}.json: blok IP dari Qaify, dipecah per 2 karakter awal ip_hash (256 shard) → tiap request
  *   cukup membaca satu berkas kecil, bukan seluruh daftar: {"<ip_hash>": [exp_unix, "write|full", "rule"]};
+ * - allow/{xx}.json: IP yang dikecualikan pemilik aplikasi di Qaify (usulan Penjaga AI yang disetujui, 0.4.0+),
+ *   dipecah seperti blocks: {"<ip_hash>": 1}; tidak diblokir / dihukum / di-throttle per IP;
  * - local/{ip_hash}: kotak hukuman lokal (pelanggaran berulang dalam request yang sama-sama ditolak), "lvl exp".
  * Semua tulisan atomik (tmp + rename): request yang membaca bersamaan tidak pernah melihat berkas setengah jadi.
  */
@@ -46,13 +48,21 @@ final class Store
         return ['level' => $level, 'exp' => $exp, 'rule' => is_string($entry[2] ?? null) ? $entry[2] : 'shield.ip'];
     }
 
+    /** IP ini dikecualikan pemilik aplikasi (policy.allow dari Qaify)? */
+    public function allowed(string $ipHash): bool
+    {
+        return isset($this->readJson($this->dir . '/allow/' . substr($ipHash, 0, 2) . '.json')[$ipHash]);
+    }
+
     /**
      * Ganti seluruh keputusan dari Qaify. Shard yang tidak lagi berisi dihapus (blok dibuka / kedaluwarsa).
      *
-     * @param array{mode?: ?string, strict?: bool, v?: ?string, blocks?: list<array{h: string, exp: int|string, lvl?: string, r?: string}>} $shield
+     * @param array{mode?: ?string, strict?: bool, v?: ?string, blocks?: list<array{h: string, exp: int|string, lvl?: string, r?: string}>, allow?: list<string>} $shield
      */
     public function replace(array $shield, ?int $now = null): void
     {
+        $this->replaceAllow((array) ($shield['allow'] ?? []));
+
         $now ??= time();
         $shards = [];
         foreach ((array) ($shield['blocks'] ?? []) as $b) {
@@ -82,6 +92,30 @@ final class Store
             'strict' => (bool) ($shield['strict'] ?? false),
             'v'      => isset($shield['v']) ? substr((string) $shield['v'], 0, 64) : null,
         ]));
+    }
+
+    /** @param list<mixed> $hashes daftar pengecualian lengkap; shard yang tidak lagi berisi dihapus */
+    private function replaceAllow(array $hashes): void
+    {
+        $shards = [];
+        foreach (array_slice($hashes, 0, 5000) as $hash) {
+            if (is_string($hash) && preg_match('/^[a-f0-9]{64}$/', $hash)) {
+                $shards[substr($hash, 0, 2)][$hash] = 1;
+            }
+        }
+        $dir = $this->dir . '/allow';
+        if ($shards === [] && ! is_dir($dir)) {
+            return;
+        }
+        $this->ensureDir($dir);
+        foreach (glob($dir . '/*.json') ?: [] as $file) {
+            if (! isset($shards[basename($file, '.json')])) {
+                @unlink($file);
+            }
+        }
+        foreach ($shards as $prefix => $entries) {
+            $this->writeAtomic("{$dir}/{$prefix}.json", json_encode($entries, JSON_UNESCAPED_SLASHES));
+        }
     }
 
     /** @return string|null tingkat kotak hukuman lokal yang masih berlaku */
